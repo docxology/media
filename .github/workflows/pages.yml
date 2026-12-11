@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   repository_dispatch:
     types: [papers-updated]
+  schedule:
+    # Daily at 05:17 UTC, off-peak for the project's US and EU audiences.
+    - cron: '17 5 * * *'
 
 permissions:
   contents: read
@@ -23,7 +26,12 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Check out source PDFs
+      - name: Check out media site shell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+
+      # The canonical media set is declared in the source repository. This
+      # repository stores only the deployment shell, never PDF bytes.
+      - name: Check out source PDFs and declared manifest
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
           repository: docxology/docxology
@@ -32,18 +40,83 @@ jobs:
           fetch-depth: 1
           sparse-checkout: |
             papers/**/*.pdf
+            data/pages-artifact-manifest.json
           sparse-checkout-cone-mode: false
 
-      - name: Assemble media artifact
+      - name: Assemble media artifact from declared manifest
         run: |
           set -eu
-          mkdir -p _site/papers
-          cd source
-          find papers -type f -name '*.pdf' -print0 | xargs -0 cp --parents -t ../_site
-          cd ..
-          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>docxology PDF media</title><p>PDF media for <a href="https://danielarifriedman.com/">danielarifriedman.com</a>.</p>' > _site/index.html
-          find _site -type f -name '*.pdf' | wc -l
-          du -sh _site
+          python3 - <<'PY'
+          import json
+          import shutil
+          import sys
+          from pathlib import Path
+
+          manifest_path = Path("source/data/pages-artifact-manifest.json")
+          site = Path("_site")
+          index = Path("index.html")
+
+          media = json.loads(manifest_path.read_text(encoding="utf-8"))["media_plane"]
+          entries = media["files"]
+          if not isinstance(entries, list) or not entries:
+              sys.exit("ERROR: media_plane.files is empty or missing")
+
+          site.mkdir(parents=True, exist_ok=True)
+          shutil.copyfile(index, site / "index.html")
+
+          declared = set()
+          missing = []
+          size_mismatch = []
+          duplicates = []
+          for entry in entries:
+              rel = Path(entry["path"])
+              if rel.is_absolute() or ".." in rel.parts:
+                  sys.exit(f"ERROR: unsafe manifest path: {entry['path']}")
+              if rel.as_posix() in declared:
+                  duplicates.append(rel.as_posix())
+                  continue
+              declared.add(rel.as_posix())
+              src = Path("source") / rel
+              if not src.is_file():
+                  missing.append(rel.as_posix())
+                  continue
+              actual = src.stat().st_size
+              if actual != entry["bytes"]:
+                  size_mismatch.append(
+                      f"{rel.as_posix()} ({actual} != {entry['bytes']})"
+                  )
+                  continue
+              dst = site / rel
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(src, dst)
+
+          checked_in = {
+              path.relative_to("source").as_posix()
+              for path in Path("source/papers").rglob("*.pdf")
+          }
+          extra = sorted(checked_in - declared)
+          if missing or size_mismatch or duplicates or extra:
+              print(
+                  "ERROR: media artifact does not match the declared manifest",
+                  file=sys.stderr,
+              )
+              print(f"  missing: {len(missing)}", file=sys.stderr)
+              for item in missing:
+                  print(f"    - {item}", file=sys.stderr)
+              print(f"  size mismatches: {len(size_mismatch)}", file=sys.stderr)
+              for item in size_mismatch:
+                  print(f"    - {item}", file=sys.stderr)
+              print(f"  duplicate declarations: {len(duplicates)}", file=sys.stderr)
+              for item in duplicates:
+                  print(f"    - {item}", file=sys.stderr)
+              print(f"  undeclared PDFs in checkout: {len(extra)}", file=sys.stderr)
+              for item in extra:
+                  print(f"    - {item}", file=sys.stderr)
+              sys.exit(1)
+
+          copied = sorted(path.relative_to(site).as_posix() for path in site.rglob("*.pdf"))
+          print(f"declared={len(declared)} copied={len(copied)} index=index.html")
+          PY
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # actions/configure-pages@v6.0.0
@@ -57,16 +130,346 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # actions/deploy-pages@v5.0.1
 
-      - name: Verify media routes
+      - name: Verify every declared media route
+        timeout-minutes: 20
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          MANIFEST_PATH: source/data/pages-artifact-manifest.json
+          RECEIPT_PATH: /tmp/media-verification-receipt.json
+          VERIFY_CONCURRENCY: "8"
+          VERIFY_ATTEMPTS: "3"
+          VERIFY_TIMEOUT_SECONDS: "20"
         run: |
           set -eu
-          python3 - "$PAGE_URL" <<'PY'
-          import sys, urllib.request
-          base = sys.argv[1].rstrip('/')
-          for path in ('index.html', 'papers/2026_ActiveComputeference/main.pdf'):
-              with urllib.request.urlopen(f'{base}/{path}', timeout=30) as response:
-                  assert response.status == 200, (path, response.status)
-              print(f'ok {base}/{path}')
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          page_url = os.environ["PAGE_URL"].rstrip("/")
+          manifest_path = Path(
+              os.environ.get(
+                  "MANIFEST_PATH", "source/data/pages-artifact-manifest.json"
+              )
+          )
+          receipt_path = Path(
+              os.environ.get(
+                  "RECEIPT_PATH", "/tmp/media-verification-receipt.json"
+              )
+          )
+          workers = max(1, int(os.environ.get("VERIFY_CONCURRENCY", "8")))
+          attempts = max(1, int(os.environ.get("VERIFY_ATTEMPTS", "3")))
+          timeout = max(
+              1.0, float(os.environ.get("VERIFY_TIMEOUT_SECONDS", "20"))
+          )
+
+
+          class NoRedirects(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, request, fp, code, msg, headers, new_url):
+                  return None
+
+
+          opener = urllib.request.build_opener(NoRedirects)
+
+
+          def request(url, method):
+              req = urllib.request.Request(
+                  url,
+                  method=method,
+                  headers={
+                      "User-Agent": "docxology-media-verifier/1.0",
+                      "Cache-Control": "no-cache",
+                  },
+              )
+              return opener.open(req, timeout=timeout)
+
+
+          def headers_of(response):
+              return {
+                  key.lower(): value for key, value in response.headers.items()
+              }
+
+
+          def url_for(path):
+              return f"{page_url}/{urllib.parse.quote(path, safe='/')}"
+
+
+          def header_reason(headers, expected_bytes):
+              content_type = (
+                  headers.get("content-type", "").split(";", 1)[0].strip().lower()
+              )
+              if content_type != "application/pdf":
+                  return (
+                      f"content-type {content_type or '<missing>'} "
+                      "(expected application/pdf)"
+                  )
+              raw_length = headers.get("content-length")
+              if raw_length is None:
+                  return "content-length missing"
+              if not raw_length.isdigit():
+                  return f"content-length {raw_length!r} is not a byte count"
+              if int(raw_length) != expected_bytes:
+                  return f"content-length {raw_length} (manifest {expected_bytes})"
+              return None
+
+
+          def check_route(entry):
+              url = url_for(entry["path"])
+              reason = "no attempt completed"
+              for attempt in range(1, attempts + 1):
+                  try:
+                      with request(url, "HEAD") as response:
+                          status = response.status
+                          headers = headers_of(response)
+                  except urllib.error.HTTPError as exc:
+                      reason = f"HTTP {exc.code}"
+                      location = exc.headers.get("Location") if exc.headers else None
+                      if location:
+                          reason += f" (Location: {location})"
+                  except Exception as exc:
+                      reason = f"{type(exc).__name__}: {exc}"
+                  else:
+                      if status != 200:
+                          reason = f"HTTP {status}"
+                      else:
+                          reason = header_reason(headers, entry["bytes"])
+                          if reason is None:
+                              return None
+                  if attempt < attempts:
+                      time.sleep(min(2 ** (attempt - 1), 4))
+              return reason
+
+
+          def hash_sample(entry):
+              url = url_for(entry["path"])
+              reason = "no attempt completed"
+              for attempt in range(1, attempts + 1):
+                  try:
+                      with request(url, "GET") as response:
+                          status = response.status
+                          headers = headers_of(response)
+                          if status != 200:
+                              reason = f"HTTP {status}"
+                          else:
+                              reason = header_reason(headers, entry["bytes"])
+                              if reason is None:
+                                  digest = hashlib.sha256()
+                                  total = 0
+                                  while True:
+                                      chunk = response.read(1024 * 1024)
+                                      if not chunk:
+                                          break
+                                      total += len(chunk)
+                                      digest.update(chunk)
+                                  actual = digest.hexdigest()
+                                  if total != entry["bytes"]:
+                                      reason = (
+                                          f"downloaded {total} bytes "
+                                          f"(manifest {entry['bytes']})"
+                                      )
+                                  elif actual != entry["sha256"]:
+                                      reason = (
+                                          f"sha256 {actual} "
+                                          f"(manifest {entry['sha256']})"
+                                      )
+                                  else:
+                                      return {
+                                          "ok": True,
+                                          "path": entry["path"],
+                                          "bytes": total,
+                                          "sha256": actual,
+                                      }
+                  except urllib.error.HTTPError as exc:
+                      reason = f"HTTP {exc.code}"
+                  except Exception as exc:
+                      reason = f"{type(exc).__name__}: {exc}"
+                  if attempt < attempts:
+                      time.sleep(min(2 ** (attempt - 1), 4))
+              return {"ok": False, "path": entry["path"], "reason": reason}
+
+
+          def validate_manifest():
+              document = json.loads(manifest_path.read_text(encoding="utf-8"))
+              media = document.get("media_plane")
+              if not isinstance(media, dict):
+                  raise ValueError("manifest has no media_plane object")
+              base_url = media.get("base_url")
+              if not isinstance(base_url, str) or not base_url.startswith("https://"):
+                  raise ValueError("media_plane.base_url must be an HTTPS URL")
+              if base_url.rstrip("/") != page_url:
+                  raise ValueError(
+                      f"deployment URL {page_url} does not match "
+                      f"media_plane.base_url {base_url.rstrip('/')}"
+                  )
+              entries = media.get("files")
+              if not isinstance(entries, list) or not entries:
+                  raise ValueError("media_plane.files must be a non-empty list")
+              seen = set()
+              validated = []
+              for entry in entries:
+                  if not isinstance(entry, dict):
+                      raise ValueError(
+                          "every media_plane.files entry must be an object"
+                      )
+                  path = entry.get("path")
+                  if not isinstance(path, str) or not path:
+                      raise ValueError(f"invalid manifest path: {path!r}")
+                  if (
+                      path.startswith("/")
+                      or "\\" in path
+                      or "?" in path
+                      or "#" in path
+                  ):
+                      raise ValueError(f"unsafe manifest path: {path!r}")
+                  if any(part in ("", ".", "..") for part in path.split("/")):
+                      raise ValueError(f"unsafe manifest path: {path!r}")
+                  if not path.startswith("papers/") or not path.lower().endswith(
+                      ".pdf"
+                  ):
+                      raise ValueError(
+                          f"manifest path is outside the PDF media layout: {path!r}"
+                      )
+                  if path in seen:
+                      raise ValueError(f"duplicate manifest path: {path!r}")
+                  seen.add(path)
+                  size = entry.get("bytes")
+                  if (
+                      isinstance(size, bool)
+                      or not isinstance(size, int)
+                      or size <= 0
+                  ):
+                      raise ValueError(
+                          f"invalid byte count for {path!r}: {size!r}"
+                      )
+                  digest = entry.get("sha256")
+                  if (
+                      not isinstance(digest, str)
+                      or len(digest) != 64
+                      or any(char not in "0123456789abcdef" for char in digest)
+                  ):
+                      raise ValueError(f"invalid sha256 for {path!r}: {digest!r}")
+                  validated.append(entry)
+              return document, validated
+
+
+          def utc_timestamp():
+              now = datetime.now(timezone.utc).replace(microsecond=0)
+              return now.isoformat().replace("+00:00", "Z")
+
+
+          def write_receipt(receipt):
+              receipt_path.parent.mkdir(parents=True, exist_ok=True)
+              receipt_path.write_text(
+                  json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+                  encoding="utf-8",
+              )
+
+
+          try:
+              document, entries = validate_manifest()
+          except Exception as exc:
+              receipt = {
+                  "schema_version": "1.0",
+                  "ok": False,
+                  "verified_at": utc_timestamp(),
+                  "page_url": page_url,
+                  "manifest": str(manifest_path),
+                  "error": f"{type(exc).__name__}: {exc}",
+              }
+              write_receipt(receipt)
+              print(
+                  f"FAIL: media manifest cannot be verified: {exc}",
+                  file=sys.stderr,
+              )
+              print(f"receipt: {receipt_path}", file=sys.stderr)
+              sys.exit(1)
+
+          entries = sorted(entries, key=lambda entry: entry["path"])
+          with ThreadPoolExecutor(max_workers=workers) as pool:
+              results = list(pool.map(check_route, entries))
+
+          failures = {}
+          for entry, reason in zip(entries, results):
+              if reason is not None:
+                  failures[entry["path"]] = reason
+
+          sample = min(entries, key=lambda entry: (entry["bytes"], entry["path"]))
+          sample_result = hash_sample(sample)
+          if not sample_result["ok"]:
+              existing = failures.get(sample["path"])
+              detail = f"hash sample: {sample_result['reason']}"
+              failures[sample["path"]] = (
+                  f"{existing}; {detail}" if existing else detail
+              )
+
+          failed_paths = sorted(failures)
+          receipt = {
+              "schema_version": "1.0",
+              "ok": not failures,
+              "verified_at": utc_timestamp(),
+              "page_url": page_url,
+              "manifest": str(manifest_path),
+              "manifest_generated_at": document.get("generated_at"),
+              "source_commit_at_generation": document.get(
+                  "source_commit_at_generation"
+              ),
+              "declared": len(entries),
+              "checked": len(entries),
+              "passed": len(entries) - len(failures),
+              "failed": len(failures),
+              "failures": [
+                  {"path": path, "reason": failures[path]}
+                  for path in failed_paths
+              ],
+              "hash_sample": sample_result,
+          }
+          write_receipt(receipt)
+
+          print(
+              f"manifest: {manifest_path} "
+              f"({len(entries)} declared files, "
+              f"source commit {document.get('source_commit_at_generation')})"
+          )
+          print(f"deployment: {page_url}")
+          if sample_result["ok"]:
+              print(
+                  f"hash sample: OK {sample_result['path']} "
+                  f"({sample_result['bytes']} bytes, "
+                  f"sha256 {sample_result['sha256']})"
+              )
+          else:
+              print(
+                  f"hash sample: FAILED {sample_result['path']}: "
+                  f"{sample_result['reason']}",
+                  file=sys.stderr,
+              )
+          if failures:
+              print(
+                  f"FAIL: {len(failures)} of {len(entries)} media routes "
+                  "failed verification",
+                  file=sys.stderr,
+              )
+              for path in failed_paths:
+                  print(f"  - {path}: {failures[path]}", file=sys.stderr)
+              print(f"receipt: {receipt_path}", file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: {len(entries)} of {len(entries)} media routes verified")
+          print(f"receipt: {receipt_path}")
           PY
+
+      - name: Retain media verification receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
+        with:
+          name: media-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/media-verification-receipt.json
+          if-no-files-found: warn
+          retention-days: 90
