@@ -189,10 +189,6 @@ jobs:
         id: deployment
         timeout-minutes: 30
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # actions/deploy-pages@v5.0.1
-        with:
-          # The full PDF + text plane is ~828 MiB; GitHub's default 10-minute
-          # deploy wait is too short for occasional backend syncs.
-          timeout: 1800000
 
       - name: Verify every declared media route
         timeout-minutes: 20
