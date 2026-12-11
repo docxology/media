@@ -2,6 +2,12 @@ name: Deploy PDF media plane
 
 on:
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Source revision to deploy; defaults to main."
+        required: false
+        default: "main"
+        type: string
   repository_dispatch:
     types: [papers-updated]
   schedule:
@@ -35,7 +41,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
           repository: docxology/docxology
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           path: source
           fetch-depth: 1
           sparse-checkout: |
@@ -181,7 +187,12 @@ jobs:
 
       - name: Deploy Pages artifact
         id: deployment
+        timeout-minutes: 30
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # actions/deploy-pages@v5.0.1
+        with:
+          # The full PDF + text plane is ~828 MiB; GitHub's default 10-minute
+          # deploy wait is too short for occasional backend syncs.
+          timeout: 1800000
 
       - name: Verify every declared media route
         timeout-minutes: 20
