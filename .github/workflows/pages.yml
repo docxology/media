@@ -115,7 +115,13 @@ jobs:
               for path in Path("source/papers").rglob("full_text.md")
           }
           extra_pdfs = sorted(checked_in_pdfs - declared_pdfs)
-          extra_texts = sorted(checked_in_texts - declared_texts)
+          # The sparse checkout always includes full_text.md files. When the
+          # source manifest disables full-text routing, those checked-in texts
+          # are intentionally undeployed; only validate extras when text entries
+          # are declared.
+          extra_texts = (
+              sorted(checked_in_texts - declared_texts) if declared_texts else []
+          )
           if (
               missing
               or size_mismatch
