@@ -1,0 +1,72 @@
+name: Deploy PDF media plane
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [papers-updated]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out source PDFs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          repository: docxology/docxology
+          ref: main
+          path: source
+          fetch-depth: 1
+          sparse-checkout: |
+            papers/**/*.pdf
+          sparse-checkout-cone-mode: false
+
+      - name: Assemble media artifact
+        run: |
+          set -eu
+          mkdir -p _site/papers
+          cd source
+          find papers -type f -name '*.pdf' -print0 | xargs -0 cp --parents -t ../_site
+          cd ..
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>docxology PDF media</title><p>PDF media for <a href="https://danielarifriedman.com/">danielarifriedman.com</a>.</p>' > _site/index.html
+          find _site -type f -name '*.pdf' | wc -l
+          du -sh _site
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # actions/configure-pages@v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # actions/upload-pages-artifact@v5.0.0
+        with:
+          path: _site
+
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # actions/deploy-pages@v5.0.1
+
+      - name: Verify media routes
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -eu
+          python3 - "$PAGE_URL" <<'PY'
+          import sys, urllib.request
+          base = sys.argv[1].rstrip('/')
+          for path in ('index.html', 'papers/2026_ActiveComputeference/main.pdf'):
+              with urllib.request.urlopen(f'{base}/{path}', timeout=30) as response:
+                  assert response.status == 200, (path, response.status)
+              print(f'ok {base}/{path}')
+          PY
