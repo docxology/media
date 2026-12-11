@@ -30,8 +30,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
 
       # The canonical media set is declared in the source repository. This
-      # repository stores only the deployment shell, never PDF bytes.
-      - name: Check out source PDFs and declared manifest
+      # repository stores only the deployment shell, never PDF or text bytes.
+      - name: Check out source media and declared manifest
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
           repository: docxology/docxology
@@ -40,6 +40,7 @@ jobs:
           fetch-depth: 1
           sparse-checkout: |
             papers/**/*.pdf
+            papers/**/full_text.md
             data/pages-artifact-manifest.json
           sparse-checkout-cone-mode: false
 
@@ -57,45 +58,71 @@ jobs:
           index = Path("index.html")
 
           media = json.loads(manifest_path.read_text(encoding="utf-8"))["media_plane"]
-          entries = media["files"]
-          if not isinstance(entries, list) or not entries:
+          pdfs = media.get("files")
+          texts = media.get("text_files")
+          if not isinstance(pdfs, list) or not pdfs:
               sys.exit("ERROR: media_plane.files is empty or missing")
+          if not isinstance(texts, list):
+              sys.exit("ERROR: media_plane.text_files is missing or not a list")
 
           site.mkdir(parents=True, exist_ok=True)
           shutil.copyfile(index, site / "index.html")
 
-          declared = set()
+          declared = {}
           missing = []
           size_mismatch = []
           duplicates = []
-          for entry in entries:
-              rel = Path(entry["path"])
-              if rel.is_absolute() or ".." in rel.parts:
-                  sys.exit(f"ERROR: unsafe manifest path: {entry['path']}")
-              if rel.as_posix() in declared:
-                  duplicates.append(rel.as_posix())
-                  continue
-              declared.add(rel.as_posix())
-              src = Path("source") / rel
-              if not src.is_file():
-                  missing.append(rel.as_posix())
-                  continue
-              actual = src.stat().st_size
-              if actual != entry["bytes"]:
-                  size_mismatch.append(
-                      f"{rel.as_posix()} ({actual} != {entry['bytes']})"
-                  )
-                  continue
-              dst = site / rel
-              dst.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copyfile(src, dst)
+          for kind, entries in (("pdf", pdfs), ("text", texts)):
+              for entry in entries:
+                  rel = Path(entry["path"])
+                  if rel.is_absolute() or ".." in rel.parts:
+                      sys.exit(f"ERROR: unsafe manifest path: {entry['path']}")
+                  key = rel.as_posix()
+                  if not key.startswith("papers/"):
+                      sys.exit(
+                          f"ERROR: manifest path is outside the media layout: {key}"
+                      )
+                  if kind == "pdf" and not key.lower().endswith(".pdf"):
+                      sys.exit(f"ERROR: PDF entry is not a .pdf path: {key}")
+                  if kind == "text" and key.rsplit("/", 1)[-1] != "full_text.md":
+                      sys.exit(
+                          f"ERROR: text entry is not a full_text.md path: {key}"
+                      )
+                  if key in declared:
+                      duplicates.append(key)
+                      continue
+                  declared[key] = kind
+                  src = Path("source") / rel
+                  if not src.is_file():
+                      missing.append(key)
+                      continue
+                  actual = src.stat().st_size
+                  if actual != entry["bytes"]:
+                      size_mismatch.append(f"{key} ({actual} != {entry['bytes']})")
+                      continue
+                  dst = site / rel
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(src, dst)
 
-          checked_in = {
+          declared_pdfs = {path for path, kind in declared.items() if kind == "pdf"}
+          declared_texts = {path for path, kind in declared.items() if kind == "text"}
+          checked_in_pdfs = {
               path.relative_to("source").as_posix()
               for path in Path("source/papers").rglob("*.pdf")
           }
-          extra = sorted(checked_in - declared)
-          if missing or size_mismatch or duplicates or extra:
+          checked_in_texts = {
+              path.relative_to("source").as_posix()
+              for path in Path("source/papers").rglob("full_text.md")
+          }
+          extra_pdfs = sorted(checked_in_pdfs - declared_pdfs)
+          extra_texts = sorted(checked_in_texts - declared_texts)
+          if (
+              missing
+              or size_mismatch
+              or duplicates
+              or extra_pdfs
+              or extra_texts
+          ):
               print(
                   "ERROR: media artifact does not match the declared manifest",
                   file=sys.stderr,
@@ -109,13 +136,33 @@ jobs:
               print(f"  duplicate declarations: {len(duplicates)}", file=sys.stderr)
               for item in duplicates:
                   print(f"    - {item}", file=sys.stderr)
-              print(f"  undeclared PDFs in checkout: {len(extra)}", file=sys.stderr)
-              for item in extra:
+              print(
+                  f"  undeclared PDFs in checkout: {len(extra_pdfs)}",
+                  file=sys.stderr,
+              )
+              for item in extra_pdfs:
+                  print(f"    - {item}", file=sys.stderr)
+              print(
+                  f"  undeclared text files in checkout: {len(extra_texts)}",
+                  file=sys.stderr,
+              )
+              for item in extra_texts:
                   print(f"    - {item}", file=sys.stderr)
               sys.exit(1)
 
-          copied = sorted(path.relative_to(site).as_posix() for path in site.rglob("*.pdf"))
-          print(f"declared={len(declared)} copied={len(copied)} index=index.html")
+          copied_pdfs = sorted(
+              path.relative_to(site).as_posix() for path in site.rglob("*.pdf")
+          )
+          copied_texts = sorted(
+              path.relative_to(site).as_posix()
+              for path in site.rglob("full_text.md")
+          )
+          print(
+              f"declared_pdfs={len(declared_pdfs)} "
+              f"declared_texts={len(declared_texts)} "
+              f"copied_pdfs={len(copied_pdfs)} copied_texts={len(copied_texts)} "
+              "index=index.html"
+          )
           PY
 
       - name: Configure GitHub Pages
@@ -202,22 +249,31 @@ jobs:
               return f"{page_url}/{urllib.parse.quote(path, safe='/')}"
 
 
-          def header_reason(headers, expected_bytes):
+          def header_reason(headers, entry):
               content_type = (
                   headers.get("content-type", "").split(";", 1)[0].strip().lower()
               )
-              if content_type != "application/pdf":
+              if entry["kind"] == "text":
+                  allowed = {"text/markdown", "text/plain"}
+                  expectation = "text/markdown or text/plain"
+              else:
+                  allowed = {"application/pdf"}
+                  expectation = "application/pdf"
+              if content_type not in allowed:
                   return (
                       f"content-type {content_type or '<missing>'} "
-                      "(expected application/pdf)"
+                      f"(expected {expectation})"
                   )
               raw_length = headers.get("content-length")
               if raw_length is None:
                   return "content-length missing"
               if not raw_length.isdigit():
                   return f"content-length {raw_length!r} is not a byte count"
-              if int(raw_length) != expected_bytes:
-                  return f"content-length {raw_length} (manifest {expected_bytes})"
+              if int(raw_length) != entry["bytes"]:
+                  return (
+                      f"content-length {raw_length} "
+                      f"(manifest {entry['bytes']})"
+                  )
               return None
 
 
@@ -240,7 +296,7 @@ jobs:
                       if status != 200:
                           reason = f"HTTP {status}"
                       else:
-                          reason = header_reason(headers, entry["bytes"])
+                          reason = header_reason(headers, entry)
                           if reason is None:
                               return None
                   if attempt < attempts:
@@ -259,7 +315,7 @@ jobs:
                           if status != 200:
                               reason = f"HTTP {status}"
                           else:
-                              reason = header_reason(headers, entry["bytes"])
+                              reason = header_reason(headers, entry)
                               if reason is None:
                                   digest = hashlib.sha256()
                                   total = 0
@@ -309,54 +365,81 @@ jobs:
                       f"deployment URL {page_url} does not match "
                       f"media_plane.base_url {base_url.rstrip('/')}"
                   )
-              entries = media.get("files")
-              if not isinstance(entries, list) or not entries:
+              pdfs = media.get("files")
+              if not isinstance(pdfs, list) or not pdfs:
                   raise ValueError("media_plane.files must be a non-empty list")
+              texts = media.get("text_files")
+              if not isinstance(texts, list):
+                  raise ValueError("media_plane.text_files must be a list")
               seen = set()
               validated = []
-              for entry in entries:
-                  if not isinstance(entry, dict):
-                      raise ValueError(
-                          "every media_plane.files entry must be an object"
+              for kind, entries in (("pdf", pdfs), ("text", texts)):
+                  label = (
+                      "media_plane.files"
+                      if kind == "pdf"
+                      else "media_plane.text_files"
+                  )
+                  for entry in entries:
+                      if not isinstance(entry, dict):
+                          raise ValueError(
+                              f"every {label} entry must be an object"
+                          )
+                      path = entry.get("path")
+                      if not isinstance(path, str) or not path:
+                          raise ValueError(f"invalid manifest path: {path!r}")
+                      if (
+                          path.startswith("/")
+                          or "\\" in path
+                          or "?" in path
+                          or "#" in path
+                      ):
+                          raise ValueError(f"unsafe manifest path: {path!r}")
+                      if any(part in ("", ".", "..") for part in path.split("/")):
+                          raise ValueError(f"unsafe manifest path: {path!r}")
+                      if not path.startswith("papers/"):
+                          raise ValueError(
+                              f"manifest path is outside the media layout: {path!r}"
+                          )
+                      if kind == "pdf" and not path.lower().endswith(".pdf"):
+                          raise ValueError(
+                              f"PDF entry is not a .pdf path: {path!r}"
+                          )
+                      if kind == "text" and path.rsplit("/", 1)[-1] != "full_text.md":
+                          raise ValueError(
+                              f"text entry is not a full_text.md path: {path!r}"
+                          )
+                      if path in seen:
+                          raise ValueError(
+                              f"duplicate manifest path across media lists: "
+                              f"{path!r}"
+                          )
+                      seen.add(path)
+                      size = entry.get("bytes")
+                      if (
+                          isinstance(size, bool)
+                          or not isinstance(size, int)
+                          or size <= 0
+                      ):
+                          raise ValueError(
+                              f"invalid byte count for {path!r}: {size!r}"
+                          )
+                      digest = entry.get("sha256")
+                      if (
+                          not isinstance(digest, str)
+                          or len(digest) != 64
+                          or any(char not in "0123456789abcdef" for char in digest)
+                      ):
+                          raise ValueError(
+                              f"invalid sha256 for {path!r}: {digest!r}"
+                          )
+                      validated.append(
+                          {
+                              "path": path,
+                              "bytes": size,
+                              "sha256": digest,
+                              "kind": kind,
+                          }
                       )
-                  path = entry.get("path")
-                  if not isinstance(path, str) or not path:
-                      raise ValueError(f"invalid manifest path: {path!r}")
-                  if (
-                      path.startswith("/")
-                      or "\\" in path
-                      or "?" in path
-                      or "#" in path
-                  ):
-                      raise ValueError(f"unsafe manifest path: {path!r}")
-                  if any(part in ("", ".", "..") for part in path.split("/")):
-                      raise ValueError(f"unsafe manifest path: {path!r}")
-                  if not path.startswith("papers/") or not path.lower().endswith(
-                      ".pdf"
-                  ):
-                      raise ValueError(
-                          f"manifest path is outside the PDF media layout: {path!r}"
-                      )
-                  if path in seen:
-                      raise ValueError(f"duplicate manifest path: {path!r}")
-                  seen.add(path)
-                  size = entry.get("bytes")
-                  if (
-                      isinstance(size, bool)
-                      or not isinstance(size, int)
-                      or size <= 0
-                  ):
-                      raise ValueError(
-                          f"invalid byte count for {path!r}: {size!r}"
-                      )
-                  digest = entry.get("sha256")
-                  if (
-                      not isinstance(digest, str)
-                      or len(digest) != 64
-                      or any(char not in "0123456789abcdef" for char in digest)
-                  ):
-                      raise ValueError(f"invalid sha256 for {path!r}: {digest!r}")
-                  validated.append(entry)
               return document, validated
 
 
@@ -411,6 +494,8 @@ jobs:
               )
 
           failed_paths = sorted(failures)
+          declared_pdfs = sum(1 for entry in entries if entry["kind"] == "pdf")
+          declared_texts = len(entries) - declared_pdfs
           receipt = {
               "schema_version": "1.0",
               "ok": not failures,
@@ -422,6 +507,8 @@ jobs:
                   "source_commit_at_generation"
               ),
               "declared": len(entries),
+              "declared_pdfs": declared_pdfs,
+              "declared_text_files": declared_texts,
               "checked": len(entries),
               "passed": len(entries) - len(failures),
               "failed": len(failures),
@@ -435,7 +522,7 @@ jobs:
 
           print(
               f"manifest: {manifest_path} "
-              f"({len(entries)} declared files, "
+              f"({declared_pdfs} PDFs, {declared_texts} text files declared, "
               f"source commit {document.get('source_commit_at_generation')})"
           )
           print(f"deployment: {page_url}")
