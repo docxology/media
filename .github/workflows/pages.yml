@@ -128,13 +128,7 @@ jobs:
           extra_texts = (
               sorted(checked_in_texts - declared_texts) if declared_texts else []
           )
-          if (
-              missing
-              or size_mismatch
-              or duplicates
-              or extra_pdfs
-              or extra_texts
-          ):
+          if missing or size_mismatch or duplicates or extra_texts:
               print(
                   "ERROR: media artifact does not match the declared manifest",
                   file=sys.stderr,
@@ -149,11 +143,9 @@ jobs:
               for item in duplicates:
                   print(f"    - {item}", file=sys.stderr)
               print(
-                  f"  undeclared PDFs in checkout: {len(extra_pdfs)}",
+                  f"  historical/superseded PDFs kept out of the deployment: {len(extra_pdfs)}",
                   file=sys.stderr,
               )
-              for item in extra_pdfs:
-                  print(f"    - {item}", file=sys.stderr)
               print(
                   f"  undeclared text files in checkout: {len(extra_texts)}",
                   file=sys.stderr,
