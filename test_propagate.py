@@ -70,6 +70,17 @@ class PropagationTests(unittest.TestCase):
         self.assertEqual(rounds, [3] + [1] * len(DELAYS))
         self.assertLess(sum(self.waits), 900)
 
+    def test_current_head_with_cached_get_404(self):
+        def digest(entry):
+            if entry == self.text and not self.waits:
+                return {"ok": False, "reason": "HTTP 404"}
+            return self.digest(entry)
+
+        failures, _, rounds = self.verify(digest=digest)
+        self.assertEqual((failures, rounds), ({}, [3, 1]))
+        self.assertEqual(self.checked.count("full_text.md"), 2)
+        self.assertEqual(self.checked.count("paper.pdf"), 1)
+
     def test_no_wait_past_retry_budget(self):
         times = iter([0, 899])
         failures, _, rounds = verify_routes(

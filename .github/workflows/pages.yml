@@ -415,7 +415,7 @@ jobs:
               ],
               "hash_sample": sample_result,
               "route_checks_per_round": route_rounds,
-              "text_hashes_checked": declared_texts,
+              "text_hashes_attempted": declared_texts,
           }
           write_receipt(receipt)
 

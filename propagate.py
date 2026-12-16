@@ -18,15 +18,22 @@ def verify_routes(entries, check_route, hash_sample, workers, *,
     rounds = []
     pending = list(entries)
 
+    def stale(reason):
+        return bool(reason) and (
+            reason.startswith("HTTP 404") or "(manifest " in reason
+        )
+
     def probe(entry):
         reason = check_route(entry)
+        retry = stale(reason)
         result = None
         if entry["kind"] == "text" or entry == sample:
             result = hash_sample(entry)
             if not result["ok"]:
+                retry = retry or stale(result["reason"])
                 problem = f"hash sample: {result['reason']}"
                 reason = f"{reason}; {problem}" if reason else problem
-        return entry, reason, result
+        return entry, reason, result, retry
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for delay in (0, *DELAYS):
@@ -39,7 +46,7 @@ def verify_routes(entries, check_route, hash_sample, workers, *,
                     break
             rounds.append(len(pending))
             again = []
-            for entry, reason, result in pool.map(probe, pending):
+            for entry, reason, result, retry in pool.map(probe, pending):
                 path = entry["path"]
                 if entry == sample:
                     sample_result = result
@@ -47,7 +54,7 @@ def verify_routes(entries, check_route, hash_sample, workers, *,
                     failures.pop(path, None)
                     continue
                 failures[path] = reason
-                if "manifest " in reason or reason.startswith("HTTP 404"):
+                if retry:
                     again.append(entry)
             pending = again
     return failures, sample_result, rounds
