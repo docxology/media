@@ -33,7 +33,7 @@ with its exact source_ref. A failed main-site hash check leaves the existing
 media deployment in place.
 
 The workflow checks HTTP status, MIME type and length at each deployed path,
-then hashes the smallest file and all migration notices. The
+then hashes all text files and the smallest file. The
 media-verification-receipt.json artifact records the results and byte budget.
 
 ### Upload readiness and retries
@@ -45,7 +45,15 @@ errors and transient HTTP failures get bounded retries. An expired, ambiguous
 or mismatched upload stops the job. A short delay allows the separate Pages
 artifact service to catch up. The job never repeats a deployment request.
 
-The deployment action gets 25 minutes inside a 30-minute step. Only failed
-route checks retry, up to five attempts. Check the run and attempt, upload ID
-and saved verification receipt before rerunning a failed job. If the upload
-never appeared or Pages timed out, verify the current deployment first.
+The deployment action gets 25 minutes inside a 30-minute step. Route checks
+make up to five attempts per round. A cached length or digest can survive
+those attempts after a successful deployment. The verifier retries stale
+responses and 404s at their original URLs after 10, 30, 60, 120, 180 and
+210 seconds. This covers a ten-minute cache lifetime. The verifier stops
+starting new rounds after 15 minutes, within the 20-minute step. The receipt
+records the number of routes checked in each round. A persistent mismatch
+fails verification. No retry uploads files or starts another deployment.
+
+Check the run, attempt, upload ID and saved receipt before rerunning a job.
+If the upload never appeared or Pages timed out, verify the current
+deployment first.

@@ -103,7 +103,7 @@ jobs:
           import urllib.error
           import urllib.parse
           import urllib.request
-          from concurrent.futures import ThreadPoolExecutor
+          from propagate import verify_routes
           from datetime import datetime, timezone
           from pathlib import Path
 
@@ -140,6 +140,7 @@ jobs:
                   headers={
                       "User-Agent": "docxology-media-verifier/1.0",
                       "Cache-Control": "no-cache",
+                      "Accept-Encoding": "identity",
                   },
               )
               return opener.open(req, timeout=timeout)
@@ -382,30 +383,9 @@ jobs:
               sys.exit(1)
 
           entries = sorted(entries, key=lambda entry: entry["path"])
-          with ThreadPoolExecutor(max_workers=workers) as pool:
-              results = list(pool.map(check_route, entries))
-
-          failures = {}
-          for entry, reason in zip(entries, results):
-              if reason is not None:
-                  failures[entry["path"]] = reason
-
-          sample = min(entries, key=lambda entry: (entry["bytes"], entry["path"]))
-          sample_result = hash_sample(sample)
-          if not sample_result["ok"]:
-              existing = failures.get(sample["path"])
-              detail = f"hash sample: {sample_result['reason']}"
-              failures[sample["path"]] = (
-                  f"{existing}; {detail}" if existing else detail
-              )
-
-          # A stale full-text response may have the right MIME type. Check
-          # every migration notice byte for byte after CDN propagation.
-          pointers = set(document["compatibility"]["pointers"])
-          with ThreadPoolExecutor(max_workers=4) as pool:
-              for result in pool.map(hash_sample, [e for e in entries if e["path"] in pointers]):
-                  if not result["ok"]:
-                      failures[result["path"]] = result["reason"]
+          failures, sample_result, route_rounds = verify_routes(
+              entries, check_route, hash_sample, workers
+          )
 
           failed_paths = sorted(failures)
           declared_pdfs = sum(1 for entry in entries if entry["kind"] == "pdf")
@@ -434,6 +414,8 @@ jobs:
                   for path in failed_paths
               ],
               "hash_sample": sample_result,
+              "route_checks_per_round": route_rounds,
+              "text_hashes_checked": declared_texts,
           }
           write_receipt(receipt)
 
