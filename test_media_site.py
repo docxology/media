@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -51,10 +52,40 @@ class MediaTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(content).hexdigest(), report["media_plane"]["text_files"][1]["sha256"])
 
     def test_limit_includes_shell_before_network_or_copy(self):
-        with patch.object(ms, "LIMIT", 9), self.assertRaisesRegex(ValueError, "ceiling"):
+        self.plane["text_files"] = self.doc["included_files"]
+        self.doc["included_files"] = []
+        exact = self.index.stat().st_size + sum(
+            row["bytes"] for row in self.plane["files"] + self.plane["text_files"]
+        )
+        with patch.object(ms, "LIMIT", exact - 1), self.assertRaisesRegex(ValueError, "ceiling"):
             self.build()
         self.assertFalse(self.site.exists())
         self.assertFalse(self.seen)
+        with patch.object(ms, "LIMIT", exact):
+            self.assertEqual(self.build()["compatibility"]["bytes"], exact)
+
+    def test_live_digest_and_destination(self):
+        expected = ms.text_url(self.small["path"])
+
+        class Response(io.BytesIO):
+            status = 200
+
+            def geturl(self):
+                return self.url
+
+        def response(body, url=expected):
+            result = Response(body)
+            result.url = url
+            return result
+
+        with patch.object(ms.time, "sleep"), patch.object(ms, "urlopen") as fetch:
+            fetch.side_effect = [response(b"wrong"), response(b"small", "https://example.com"),
+                                 response(b"small")]
+            ms.verify_main(self.small)
+            self.assertEqual(fetch.call_count, 3)
+            fetch.side_effect = [response(b"wrong") for _ in range(3)]
+            with self.assertRaisesRegex(ValueError, "not live"):
+                ms.verify_main(self.small)
 
     def test_original_text_routing(self):
         self.plane["text_files"] = self.doc.pop("included_files")
