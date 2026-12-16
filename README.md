@@ -45,7 +45,7 @@ errors and transient HTTP failures get bounded retries. An expired, ambiguous
 or mismatched upload stops the job. A short delay allows the separate Pages
 artifact service to catch up. The job never repeats a deployment request.
 
-The deployment action gets 25 minutes inside a 30-minute step. Route checks
+The deployment action allows up to 10 minutes inside a 30-minute step. Route checks
 make up to five attempts per round. A cached length or digest can survive
 those attempts after a successful deployment. The verifier retries stale
 responses and 404s at their original URLs after 10, 30, 60, 120, 180 and
