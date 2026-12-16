@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       pages: write
       id-token: write
     environment:
@@ -60,23 +61,36 @@ jobs:
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # actions/configure-pages@v6.0.0
 
       - name: Upload Pages artifact
+        id: upload
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # actions/upload-pages-artifact@v5.0.0
         with:
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: _site
+
+      - name: Wait for the uploaded artifact to be listed
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPLOADED_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: python3 artifact_ready.py
 
       - name: Deploy Pages artifact
         id: deployment
         timeout-minutes: 30
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # actions/deploy-pages@v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          timeout: "1500000"
 
       - name: Verify every declared media route
         timeout-minutes: 20
         env:
+          UPLOADED_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
           MANIFEST_PATH: deployed-manifest.json
           RECEIPT_PATH: /tmp/media-verification-receipt.json
           VERIFY_CONCURRENCY: "8"
-          VERIFY_ATTEMPTS: "3"
+          VERIFY_ATTEMPTS: "5"
           VERIFY_TIMEOUT_SECONDS: "20"
         run: |
           set -eu
@@ -407,6 +421,7 @@ jobs:
                   "source_commit_at_generation"
               ),
               "source_sha": os.environ["SOURCE_SHA"],
+              "artifact_id": int(os.environ["UPLOADED_ARTIFACT_ID"]),
               "compatibility": document["compatibility"],
               "declared": len(entries),
               "declared_pdfs": declared_pdfs,
