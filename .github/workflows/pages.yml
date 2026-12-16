@@ -80,7 +80,7 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # actions/deploy-pages@v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
-          timeout: "1500000"
+          timeout: "600000"
 
       - name: Verify every declared media route
         timeout-minutes: 20
