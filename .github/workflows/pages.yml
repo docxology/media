@@ -50,124 +50,10 @@ jobs:
             data/pages-artifact-manifest.json
           sparse-checkout-cone-mode: false
 
-      - name: Assemble media artifact from declared manifest
+      - name: Test and assemble bounded media artifact
         run: |
-          set -eu
-          python3 - <<'PY'
-          import json
-          import shutil
-          import sys
-          from pathlib import Path
-
-          manifest_path = Path("source/data/pages-artifact-manifest.json")
-          site = Path("_site")
-          index = Path("index.html")
-
-          media = json.loads(manifest_path.read_text(encoding="utf-8"))["media_plane"]
-          pdfs = media.get("files")
-          texts = media.get("text_files")
-          if not isinstance(pdfs, list) or not pdfs:
-              sys.exit("ERROR: media_plane.files is empty or missing")
-          if not isinstance(texts, list):
-              sys.exit("ERROR: media_plane.text_files is missing or not a list")
-
-          site.mkdir(parents=True, exist_ok=True)
-          shutil.copyfile(index, site / "index.html")
-
-          declared = {}
-          missing = []
-          size_mismatch = []
-          duplicates = []
-          for kind, entries in (("pdf", pdfs), ("text", texts)):
-              for entry in entries:
-                  rel = Path(entry["path"])
-                  if rel.is_absolute() or ".." in rel.parts:
-                      sys.exit(f"ERROR: unsafe manifest path: {entry['path']}")
-                  key = rel.as_posix()
-                  if not key.startswith("papers/"):
-                      sys.exit(
-                          f"ERROR: manifest path is outside the media layout: {key}"
-                      )
-                  if kind == "pdf" and not key.lower().endswith(".pdf"):
-                      sys.exit(f"ERROR: PDF entry is not a .pdf path: {key}")
-                  if kind == "text" and key.rsplit("/", 1)[-1] != "full_text.md":
-                      sys.exit(
-                          f"ERROR: text entry is not a full_text.md path: {key}"
-                      )
-                  if key in declared:
-                      duplicates.append(key)
-                      continue
-                  declared[key] = kind
-                  src = Path("source") / rel
-                  if not src.is_file():
-                      missing.append(key)
-                      continue
-                  actual = src.stat().st_size
-                  if actual != entry["bytes"]:
-                      size_mismatch.append(f"{key} ({actual} != {entry['bytes']})")
-                      continue
-                  dst = site / rel
-                  dst.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(src, dst)
-
-          declared_pdfs = {path for path, kind in declared.items() if kind == "pdf"}
-          declared_texts = {path for path, kind in declared.items() if kind == "text"}
-          checked_in_pdfs = {
-              path.relative_to("source").as_posix()
-              for path in Path("source/papers").rglob("*.pdf")
-          }
-          checked_in_texts = {
-              path.relative_to("source").as_posix()
-              for path in Path("source/papers").rglob("full_text.md")
-          }
-          extra_pdfs = sorted(checked_in_pdfs - declared_pdfs)
-          # The sparse checkout always includes full_text.md files. When the
-          # source manifest disables full-text routing, those checked-in texts
-          # are intentionally undeployed; only validate extras when text entries
-          # are declared.
-          extra_texts = (
-              sorted(checked_in_texts - declared_texts) if declared_texts else []
-          )
-          if missing or size_mismatch or duplicates or extra_texts:
-              print(
-                  "ERROR: media artifact does not match the declared manifest",
-                  file=sys.stderr,
-              )
-              print(f"  missing: {len(missing)}", file=sys.stderr)
-              for item in missing:
-                  print(f"    - {item}", file=sys.stderr)
-              print(f"  size mismatches: {len(size_mismatch)}", file=sys.stderr)
-              for item in size_mismatch:
-                  print(f"    - {item}", file=sys.stderr)
-              print(f"  duplicate declarations: {len(duplicates)}", file=sys.stderr)
-              for item in duplicates:
-                  print(f"    - {item}", file=sys.stderr)
-              print(
-                  f"  historical/superseded PDFs kept out of the deployment: {len(extra_pdfs)}",
-                  file=sys.stderr,
-              )
-              print(
-                  f"  undeclared text files in checkout: {len(extra_texts)}",
-                  file=sys.stderr,
-              )
-              for item in extra_texts:
-                  print(f"    - {item}", file=sys.stderr)
-              sys.exit(1)
-
-          copied_pdfs = sorted(
-              path.relative_to(site).as_posix() for path in site.rglob("*.pdf")
-          )
-          copied_texts = sorted(
-              path.relative_to(site).as_posix()
-              for path in site.rglob("full_text.md")
-          )
-          print(
-              f"declared_pdfs={len(declared_pdfs)} "
-              f"declared_texts={len(declared_texts)} "
-              f"copied_pdfs={len(copied_pdfs)} copied_texts={len(copied_texts)} "
-              "index=index.html"
-          )
-          PY
+          python3 -m unittest -v
+          python3 media_site.py
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # actions/configure-pages@v6.0.0
@@ -186,7 +72,7 @@ jobs:
         timeout-minutes: 20
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-          MANIFEST_PATH: source/data/pages-artifact-manifest.json
+          MANIFEST_PATH: deployed-manifest.json
           RECEIPT_PATH: /tmp/media-verification-receipt.json
           VERIFY_CONCURRENCY: "8"
           VERIFY_ATTEMPTS: "3"
@@ -498,6 +384,14 @@ jobs:
                   f"{existing}; {detail}" if existing else detail
               )
 
+          # A stale full-text response may have the right MIME type. Check
+          # every migration notice byte for byte after CDN propagation.
+          pointers = set(document["compatibility"]["pointers"])
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for result in pool.map(hash_sample, [e for e in entries if e["path"] in pointers]):
+                  if not result["ok"]:
+                      failures[result["path"]] = result["reason"]
+
           failed_paths = sorted(failures)
           declared_pdfs = sum(1 for entry in entries if entry["kind"] == "pdf")
           declared_texts = len(entries) - declared_pdfs
@@ -511,6 +405,7 @@ jobs:
               "source_commit_at_generation": document.get(
                   "source_commit_at_generation"
               ),
+              "compatibility": document["compatibility"],
               "declared": len(entries),
               "declared_pdfs": declared_pdfs,
               "declared_text_files": declared_texts,

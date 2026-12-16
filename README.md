@@ -1,25 +1,37 @@
-# docxology media plane
+# Docxology paper media
 
-Static media for the public catalog at <https://danielarifriedman.com/>.
-The workflow deploys the paper PDFs (`papers/**/*.pdf`) and their source full
-text (`papers/<folder>/full_text.md`) from the canonical
-[`docxology/docxology`](https://github.com/docxology/docxology) repository to
-`https://docxology.github.io/media/`; it does not duplicate the PDF or text
-bytes in this repository. The main site keeps HTML, metadata, covers, and
-Scholar alias PDFs and links paper PDFs and full text here.
+The [catalog](https://danielarifriedman.com/) owns the original files and
+[Pages manifest](https://github.com/docxology/docxology/blob/main/data/pages-artifact-manifest.json).
+This site hosts reserved PDFs at their published paths under
+https://docxology.github.io/media/. New local PDF paths and current text are
+served directly by the catalog. Historical source files stay in Git.
 
-The deployment runs daily at 05:17 UTC, on manual dispatch, and on the
-`papers-updated` repository-dispatch event. It sparse-checks out both file
-sets plus the source repository's `data/pages-artifact-manifest.json`,
-assembles only the declared `media_plane.files` (PDFs) and
-`media_plane.text_files` (`full_text.md`) paths, and fails closed if the
-checkout and the manifest disagree, reporting missing, size-mismatched,
-duplicate, and undeclared entries with counts.
+## Capacity and old bookmarks
 
-After deployment, the workflow verifies every declared entry against the live
-site with bounded concurrency: exact path, HTTP 200, an exact content length
-equal to the manifest byte count, and a content type match (`application/pdf`
-for PDFs; `text/markdown` or `text/plain` for text files). It also hashes one
-deterministic sample (the smallest declared file across both lists) with
-SHA-256. A failure prints the failed count and per-path reasons and retains
-`media-verification-receipt.json` as a workflow artifact.
+The assembly checks the length and SHA-256 of each source. The complete
+artifact including index and compatibility files must fit in **930 MiB**
+(975,175,680 bytes), below the [1 GB Pages limit](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits).
+An oversized or incomplete build stops before upload.
+
+[Legacy text routes](legacy-text.json) are the fixed set from
+[the last shared deployment](https://github.com/docxology/docxology/blob/a2955626ebdcf9fb3c45cf3c6a4162592128bebd/data/pages-artifact-manifest.json).
+Before migrating a path the build fetches its full text from the live main
+site and checks the source hash. Texts up to 256 KiB remain mirrored here.
+Larger paths return a Markdown link with the original size and digest.
+These links require a reader to follow them. Automated clients should resolve
+the catalog's full_text_url against https://danielarifriedman.com/ directly.
+New texts do not expand the compatibility set.
+
+## Deploy and verify
+
+Run python3 -m unittest with Python 3.11 or newer. To build locally, place
+the source checkout at source/ and run python3 media_site.py from this
+directory with no existing _site/. The build checks live text routes.
+The deployment runs at 05:17 UTC, on papers-updated, or on manual dispatch.
+For a migration, deploy the main site first, then dispatch this workflow
+with its exact source_ref. A failed main-site hash check leaves the existing
+media deployment in place.
+
+The workflow checks HTTP status, MIME type and length at each deployed path,
+then hashes the smallest file and all migration notices. The
+media-verification-receipt.json artifact records the results and byte budget.
