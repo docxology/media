@@ -1,5 +1,7 @@
 # Docxology paper media
 
+See the [documentation index](docs/README.md) for the interface reference and technical companion.
+
 The [catalog](https://danielarifriedman.com/) owns the original files and
 [Pages manifest](https://github.com/docxology/docxology/blob/main/data/pages-artifact-manifest.json).
 This site hosts reserved PDFs at their published paths under
