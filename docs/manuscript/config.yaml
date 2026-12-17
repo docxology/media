@@ -1,0 +1,23 @@
+paper:
+  title: "Maintaining durable paper media routes"
+  subtitle: "Source integrity, compatibility, and bounded deployment verification"
+
+authors:
+  - name: "docxology"
+
+publication:
+  repository_url: "https://github.com/docxology/media"
+  release_status: "unreleased"
+
+metadata:
+  language: "en"
+
+manuscript_dir: "docs/manuscript"
+
+render:
+  formats:
+    pdf: true
+    html: false
+    slides: false
+    docx: false
+    epub: false
