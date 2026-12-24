@@ -29,6 +29,15 @@ def validate_name(name, kind):
         raise ValueError(f"Invalid {kind} path: {name!r}")
 
 
+def validate_origin(base_url, expected=ORIGIN):
+    if not isinstance(base_url, str) or not base_url.startswith("https://"):
+        raise ValueError("media_plane.base_url must be an HTTPS URL")
+    if base_url != expected:
+        raise ValueError(
+            f"media_plane.base_url {base_url!r} does not match {expected!r}"
+        )
+
+
 def validate_source(root, entry, kind):
     name = entry["path"]
     validate_name(name, kind)
@@ -67,8 +76,7 @@ def verify_main(entry):
 def assemble(root, site, index, legacy, verify=verify_main):
     document = json.loads((root / "data/pages-artifact-manifest.json").read_text())
     plane = document["media_plane"]
-    if plane["base_url"] != ORIGIN:
-        raise ValueError("Unexpected media origin")
+    validate_origin(plane["base_url"])
     pdfs, texts = plane["files"], plane["text_files"]
     if not isinstance(pdfs, list) or not pdfs or not isinstance(texts, list):
         raise ValueError("Invalid media lists")

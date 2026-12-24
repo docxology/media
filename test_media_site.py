@@ -116,6 +116,11 @@ class MediaTest(unittest.TestCase):
             self.build(fail)
         self.assertFalse(self.site.exists())
 
+    def test_exact_media_origin(self):
+        self.plane["base_url"] = ms.ORIGIN + "/"
+        with self.assertRaisesRegex(ValueError, "base_url"):
+            self.build()
+
     def test_unsafe(self):
         for name in ("papers/../x.pdf", "/etc/test.pdf", "papers/a//x.pdf", "papers/a/x.pdf#y"):
             with self.subTest(name=name), self.assertRaises(ValueError):
