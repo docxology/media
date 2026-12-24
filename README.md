@@ -51,8 +51,9 @@ The deployment action allows up to 10 minutes inside a 30-minute step. Route che
 make up to five attempts per round. A cached length or digest can survive
 those attempts after a successful deployment. The verifier retries stale
 responses and 404s at their original URLs after 10, 30, 60, 120, 180 and
-210 seconds. This covers a ten-minute cache lifetime. The verifier stops
-starting new rounds after 15 minutes, within the 20-minute step. The receipt
+210 seconds. This covers a ten-minute cache lifetime. A verified GET body
+supersedes a stale HEAD response. The verifier stops starting new rounds and
+attempts after 15 minutes, within the 20-minute step. The receipt
 records the number of routes checked in each round. A persistent mismatch
 fails verification. No retry uploads files or starts another deployment.
 

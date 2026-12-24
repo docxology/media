@@ -24,12 +24,18 @@ def verify_routes(entries, check_route, hash_sample, workers, *,
         )
 
     def probe(entry):
-        reason = check_route(entry)
+        if clock() >= deadline:
+            return entry, "verification deadline reached", None, False
+        reason = check_route(entry, deadline=deadline, clock=clock)
         retry = stale(reason)
         result = None
         if entry["kind"] == "text" or entry == sample:
-            result = hash_sample(entry)
-            if not result["ok"]:
+            result = hash_sample(entry, deadline=deadline, clock=clock)
+            if result["ok"]:
+                # A verified GET body supersedes a stale or cached HEAD.
+                reason = None
+                retry = False
+            else:
                 retry = retry or stale(result["reason"])
                 problem = f"hash sample: {result['reason']}"
                 reason = f"{reason}; {problem}" if reason else problem
