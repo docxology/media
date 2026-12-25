@@ -15,6 +15,8 @@ from media_site import validate_name, validate_origin
 from propagate import verify_routes
 
 USER_AGENT = "docxology-media-verifier/1.0"
+DEFAULT_MANIFEST = "deployed-manifest.json"
+DEFAULT_RECEIPT = "/tmp/media-verification-receipt.json"
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -176,6 +178,9 @@ def hash_sample(entry, *, page_url, attempts=5, timeout=20.0,
 def validate_manifest(document, page_url):
     if not isinstance(document, dict):
         raise ValueError("manifest must be a JSON object")
+    compatibility = document.get("compatibility")
+    if not isinstance(compatibility, dict):
+        raise ValueError("manifest has no compatibility object")
     media = document.get("media_plane")
     if not isinstance(media, dict):
         raise ValueError("manifest has no media_plane object")
@@ -312,55 +317,95 @@ def verification_receipt(document, page_url, manifest_path, entries, failures,
     }
 
 
-def main():
-    page_url = os.environ["PAGE_URL"].rstrip("/")
-    manifest_path = Path(
-        os.environ.get("MANIFEST_PATH", "source/data/pages-artifact-manifest.json")
-    )
-    receipt_path = Path(
-        os.environ.get("RECEIPT_PATH", "/tmp/media-verification-receipt.json")
-    )
-    workers = max(1, int(os.environ.get("VERIFY_CONCURRENCY", "8")))
-    attempts = max(1, int(os.environ.get("VERIFY_ATTEMPTS", "3")))
-    timeout = max(1.0, float(os.environ.get("VERIFY_TIMEOUT_SECONDS", "20")))
+def load_config(environ):
+    page_url = str(environ.get("PAGE_URL", "")).strip().rstrip("/")
+    if not page_url:
+        raise ValueError("PAGE_URL is required")
+    source_sha = str(environ.get("SOURCE_SHA", "")).strip()
+    if not source_sha:
+        raise ValueError("SOURCE_SHA is required")
+    raw_artifact_id = str(environ.get("UPLOADED_ARTIFACT_ID", "")).strip()
+    if not raw_artifact_id.isdigit() or int(raw_artifact_id) <= 0:
+        raise ValueError(
+            "UPLOADED_ARTIFACT_ID must be a positive integer: "
+            f"{raw_artifact_id!r}"
+        )
+    return {
+        "page_url": page_url,
+        "manifest_path": Path(environ.get("MANIFEST_PATH", DEFAULT_MANIFEST)),
+        "source_sha": source_sha,
+        "artifact_id": int(raw_artifact_id),
+        "workers": max(1, int(environ.get("VERIFY_CONCURRENCY", "8"))),
+        "attempts": max(1, int(environ.get("VERIFY_ATTEMPTS", "3"))),
+        "timeout": max(1.0, float(environ.get("VERIFY_TIMEOUT_SECONDS", "20"))),
+    }
 
+
+def write_failure_receipt(receipt_path, receipt):
     try:
-        document = json.loads(manifest_path.read_text(encoding="utf-8"))
-        entries = validate_manifest(document, page_url)
-    except Exception as exc:
-        receipt = manifest_error_receipt(page_url, manifest_path, exc)
         write_receipt(receipt_path, receipt)
+    except OSError as exc:
         print(
-            f"FAIL: media manifest cannot be verified: {exc}",
+            f"FAIL: could not write failure receipt {receipt_path}: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def main(environ=None):
+    environ = os.environ if environ is None else environ
+    page_url = str(environ.get("PAGE_URL", "")).strip().rstrip("/")
+    manifest_path = Path(environ.get("MANIFEST_PATH", DEFAULT_MANIFEST))
+    receipt_path = Path(environ.get("RECEIPT_PATH", DEFAULT_RECEIPT))
+    try:
+        config = load_config(environ)
+        document = json.loads(
+            config["manifest_path"].read_text(encoding="utf-8")
+        )
+        entries = validate_manifest(document, config["page_url"])
+        entries, (failures, sample_result, route_rounds) = run_routes(
+            entries,
+            config["page_url"],
+            workers=config["workers"],
+            attempts=config["attempts"],
+            timeout=config["timeout"],
+        )
+        receipt = verification_receipt(
+            document,
+            config["page_url"],
+            config["manifest_path"],
+            entries,
+            failures,
+            sample_result,
+            route_rounds,
+            source_sha=config["source_sha"],
+            artifact_id=config["artifact_id"],
+        )
+    except Exception as exc:
+        failure = manifest_error_receipt(page_url, manifest_path, exc)
+        if not write_failure_receipt(receipt_path, failure):
+            return 1
+        print(
+            f"FAIL: media verification could not complete: {exc}",
             file=sys.stderr,
         )
         print(f"receipt: {receipt_path}", file=sys.stderr)
         return 1
 
-    entries, (failures, sample_result, route_rounds) = run_routes(
-        entries,
-        page_url,
-        workers=workers,
-        attempts=attempts,
-        timeout=timeout,
-    )
-    receipt = verification_receipt(
-        document,
-        page_url,
-        manifest_path,
-        entries,
-        failures,
-        sample_result,
-        route_rounds,
-        source_sha=os.environ["SOURCE_SHA"],
-        artifact_id=int(os.environ["UPLOADED_ARTIFACT_ID"]),
-    )
-    write_receipt(receipt_path, receipt)
+    try:
+        write_receipt(receipt_path, receipt)
+    except OSError as exc:
+        print(
+            f"FAIL: could not write receipt {receipt_path}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
 
     declared_pdfs = receipt["declared_pdfs"]
     declared_texts = receipt["declared_text_files"]
     print(
-        f"manifest: {manifest_path} "
+        f"manifest: {config['manifest_path']} "
         f"({declared_pdfs} PDFs, {declared_texts} text files declared, "
         f"source commit {document.get('source_commit_at_generation')})"
     )

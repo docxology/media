@@ -107,6 +107,12 @@ class VerifySiteTests(unittest.TestCase):
         document = make_document()
         del document["media_plane"]
         cases.append(("missing media plane", document))
+        document = make_document()
+        del document["compatibility"]
+        cases.append(("missing compatibility", document))
+        document = make_document()
+        document["compatibility"] = []
+        cases.append(("invalid compatibility", document))
         for label, candidate in cases:
             with self.subTest(label=label), self.assertRaises(ValueError):
                 vs.validate_manifest(candidate, PAGE_URL)
@@ -406,6 +412,84 @@ class VerifySiteTests(unittest.TestCase):
         self.assertFalse(loaded["ok"])
         self.assertEqual(loaded["page_url"], PAGE_URL)
         self.assertEqual(loaded["manifest"], "manifest.json")
+
+    def test_main_fails_before_network_and_writes_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "deployed-manifest.json"
+            receipt = Path(tmp) / "receipt.json"
+            manifest.write_text(json.dumps(make_document()), encoding="utf-8")
+            base = {
+                "PAGE_URL": PAGE_URL,
+                "MANIFEST_PATH": str(manifest),
+                "RECEIPT_PATH": str(receipt),
+                "SOURCE_SHA": "abc123",
+                "UPLOADED_ARTIFACT_ID": "51",
+            }
+            cases = [
+                ("missing page url", {**base, "PAGE_URL": ""}, "PAGE_URL"),
+                ("missing source sha", {**base, "SOURCE_SHA": ""}, "SOURCE_SHA"),
+                (
+                    "missing artifact id",
+                    {**base, "UPLOADED_ARTIFACT_ID": ""},
+                    "UPLOADED_ARTIFACT_ID",
+                ),
+                (
+                    "non numeric artifact id",
+                    {**base, "UPLOADED_ARTIFACT_ID": "abc"},
+                    "UPLOADED_ARTIFACT_ID",
+                ),
+            ]
+            for label, environ, expected in cases:
+                with self.subTest(label=label):
+                    receipt.unlink(missing_ok=True)
+                    with patch.object(
+                        vs, "run_routes", side_effect=AssertionError("network")
+                    ):
+                        self.assertEqual(vs.main(environ), 1)
+                    loaded = json.loads(receipt.read_text(encoding="utf-8"))
+                    self.assertFalse(loaded["ok"])
+                    self.assertIn(expected, loaded["error"])
+
+            document = make_document()
+            del document["compatibility"]
+            manifest.write_text(json.dumps(document), encoding="utf-8")
+            receipt.unlink(missing_ok=True)
+            with patch.object(
+                vs, "run_routes", side_effect=AssertionError("network")
+            ):
+                self.assertEqual(vs.main(base), 1)
+            loaded = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertFalse(loaded["ok"])
+            self.assertIn("compatibility", loaded["error"])
+
+    def test_main_success_writes_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "deployed-manifest.json"
+            receipt = Path(tmp) / "receipt.json"
+            manifest.write_text(json.dumps(make_document()), encoding="utf-8")
+            environ = {
+                "PAGE_URL": PAGE_URL,
+                "MANIFEST_PATH": str(manifest),
+                "RECEIPT_PATH": str(receipt),
+                "SOURCE_SHA": "abc123",
+                "UPLOADED_ARTIFACT_ID": "51",
+                "VERIFY_CONCURRENCY": "2",
+                "VERIFY_ATTEMPTS": "1",
+                "VERIFY_TIMEOUT_SECONDS": "5",
+            }
+            entries = vs.validate_manifest(make_document(), PAGE_URL)
+            with patch.object(
+                vs, "run_routes", return_value=(entries, ({}, None, [2]))
+            ) as run:
+                self.assertEqual(vs.main(environ), 0)
+            run.assert_called_once()
+            loaded = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertTrue(loaded["ok"])
+            self.assertEqual(loaded["source_sha"], "abc123")
+            self.assertEqual(loaded["artifact_id"], 51)
+            self.assertEqual(
+                loaded["compatibility"], {"bytes": 10, "ceiling": 100}
+            )
 
     def test_validate_manifest_does_not_mutate_document(self):
         document = copy.deepcopy(make_document())
