@@ -32,11 +32,16 @@ These links require a reader to follow them. Automated clients should resolve
 the catalog's full_text_url against https://danielarifriedman.com/ directly.
 New texts do not expand the compatibility set.
 
+## Install and run locally
+
+No third-party packages are required; Python 3.11 or newer is the only
+prerequisite. Run the test suite with `python3 -m unittest`. To build the
+site locally, place the source checkout at `source/` and run
+`python3 media_site.py` from this directory with no existing `_site/`. The
+build checks live text routes.
+
 ## Deploy and verify
 
-Run python3 -m unittest with Python 3.11 or newer. To build locally, place
-the source checkout at source/ and run python3 media_site.py from this
-directory with no existing _site/. The build checks live text routes.
 The deployment runs at 05:17 UTC, on papers-updated, or on manual dispatch.
 For a migration, deploy the main site first, then dispatch this workflow
 with its exact source_ref. A failed main-site hash check leaves the existing
