@@ -11,9 +11,17 @@ served directly by the catalog. Historical source files stay in Git.
 ## Capacity and old bookmarks
 
 The assembly checks the length and SHA-256 of each source. The complete
-artifact including index and compatibility files must fit in **930 MiB**
-(975,175,680 bytes), below the [1 GB Pages limit](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits).
-An oversized or incomplete build stops before upload.
+artifact including index and compatibility files must fit in **992 MiB**
+(1,040,187,392 bytes): the [1 GiB Pages limit](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+(1,073,741,824 bytes) minus a deliberate 32 MiB safety margin for Pages
+service overhead and small future files. An oversized or incomplete build
+stops before upload with the current size, overage, and options for freeing
+space. Assembly warns when the projected artifact reaches 95% of the ceiling,
+and the receipt records the ceiling, artifact bytes, headroom, and any
+warning, so space can be freed before the next catalog increment. Free space
+by moving a large reserved PDF out of the catalog's `media_plane.files` list
+or by converting more legacy text mirrors to pointers. Keep the catalog's
+`budget.safety_ceiling_bytes` in step with this ceiling.
 
 [Legacy text routes](legacy-text.json) are the fixed set from
 [the last shared deployment](https://github.com/docxology/docxology/blob/a2955626ebdcf9fb3c45cf3c6a4162592128bebd/data/pages-artifact-manifest.json).

@@ -1,9 +1,17 @@
-"""Build the bounded compatibility site from a verified catalog projection."""
+"""Build the bounded compatibility site from a verified catalog projection.
+
+Capacity policy: GitHub Pages rejects artifacts larger than 1 GiB
+(1,073,741,824 bytes). The builder keeps a 32 MiB safety margin for Pages
+service overhead and small future files, so the ceiling is 992 MiB
+(1,040,187,392 bytes). Assembly warns once the projected artifact reaches 95%
+of the ceiling so capacity can be freed before the next catalog increment.
+"""
 
 import hashlib
 import json
 import re
 import shutil
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,7 +20,10 @@ from urllib.request import Request, urlopen
 
 SITE = "https://danielarifriedman.com/"
 ORIGIN = "https://docxology.github.io/media"
-LIMIT = 930 * 1024 * 1024
+PAGES_HARD_LIMIT = 1024 * 1024 * 1024
+SAFETY_MARGIN = 32 * 1024 * 1024
+LIMIT = PAGES_HARD_LIMIT - SAFETY_MARGIN
+WARN_FRACTION = 0.95
 MIRROR_LIMIT = 256 * 1024
 
 
@@ -131,7 +142,22 @@ def assemble(root, site, index, legacy, verify=verify_main):
 
     size = index.stat().st_size + sum(row["bytes"] for row in planned.values())
     if size > LIMIT:
-        raise ValueError(f"Media artifact {size} exceeds the {LIMIT}-byte ceiling")
+        raise ValueError(
+            f"Media artifact {size} bytes exceeds the {LIMIT}-byte ceiling "
+            f"({PAGES_HARD_LIMIT}-byte Pages limit minus a "
+            f"{SAFETY_MARGIN}-byte safety margin) by {size - LIMIT} bytes; "
+            "free space by dropping a large reserved PDF from "
+            "media_plane.files or shrinking the mirrored legacy text set"
+        )
+    headroom = LIMIT - size
+    warn_limit = int(LIMIT * WARN_FRACTION)
+    warnings = []
+    if size > warn_limit:
+        warnings.append(
+            f"Media artifact {size} bytes is within {headroom} bytes of the "
+            f"{LIMIT}-byte ceiling (warning threshold {warn_limit} bytes)"
+        )
+        print(f"WARNING: {warnings[-1]}", file=sys.stderr)
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(verify, migrated))
     site.mkdir()
@@ -148,6 +174,9 @@ def assemble(root, site, index, legacy, verify=verify_main):
     document["compatibility"] = {
         "bytes": size,
         "ceiling": LIMIT,
+        "headroom": headroom,
+        "warning_threshold": warn_limit,
+        "warnings": warnings,
         "main_verified": len(migrated),
         "mirrors": len(migrated) - len(pointers),
         "pointers": sorted(pointers),

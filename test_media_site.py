@@ -64,6 +64,33 @@ class MediaTest(unittest.TestCase):
         with patch.object(ms, "LIMIT", exact):
             self.assertEqual(self.build()["compatibility"]["bytes"], exact)
 
+    def test_headroom_and_near_ceiling_warning(self):
+        self.plane["text_files"] = self.doc["included_files"]
+        self.doc["included_files"] = []
+        self.legacy = [self.small["path"]]
+        size = self.index.stat().st_size + sum(
+            row["bytes"] for row in self.plane["files"] + self.plane["text_files"]
+        )
+        quiet_limit = int(size / ms.WARN_FRACTION) + 100
+        with patch.object(ms, "LIMIT", quiet_limit):
+            report = self.build()["compatibility"]
+        self.assertEqual(report["headroom"], quiet_limit - size)
+        self.assertEqual(
+            report["warning_threshold"], int(quiet_limit * ms.WARN_FRACTION)
+        )
+        self.assertEqual(report["warnings"], [])
+
+        warn_limit = max(size, int(size / ms.WARN_FRACTION) - 1)
+        self.site = self.base / "warn-site"
+        with patch.object(ms, "LIMIT", warn_limit), patch(
+            "sys.stderr", new_callable=io.StringIO
+        ) as stderr:
+            report = self.build()["compatibility"]
+        self.assertEqual(report["headroom"], warn_limit - size)
+        self.assertTrue(report["warnings"])
+        self.assertIn("within", report["warnings"][0])
+        self.assertIn("WARNING", stderr.getvalue())
+
     def test_live_digest_and_destination(self):
         expected = ms.text_url(self.small["path"])
 
