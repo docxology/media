@@ -28,3 +28,8 @@ files:
   - 01_assembly.md
   - 02_verification.md
   - 99_references.md
+
+bibliography:
+  references_path: "docs/manuscript/references.bib"
+  fail_on_missing: true
+  fail_on_unused: true

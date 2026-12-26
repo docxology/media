@@ -35,7 +35,7 @@ New texts do not expand the compatibility set.
 ## Install and run locally
 
 No third-party packages are required; Python 3.11 or newer is the only
-prerequisite. Run the test suite with `python3 -m unittest`. To build the
+prerequisite. Run the test suite with `python3 -m unittest discover -s tests -v`. To build the
 site locally, place the source checkout at `source/` and run
 `python3 media_site.py` from this directory with no existing `_site/`. The
 build checks live text routes.
