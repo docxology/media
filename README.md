@@ -73,3 +73,11 @@ fails verification. No retry uploads files or starts another deployment.
 Check the run, attempt, upload ID and saved receipt before rerunning a job.
 If the upload never appeared or Pages timed out, verify the current
 deployment first.
+
+## License
+
+Released under the Apache-2.0 License (see [LICENSE](LICENSE)).
+
+## Citation
+
+Cite this repository using [CITATION.cff](CITATION.cff).
