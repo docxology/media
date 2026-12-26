@@ -53,7 +53,7 @@ jobs:
 
       - name: Test and assemble bounded media artifact
         run: |
-          python3 -m unittest -v
+          python3 -m unittest discover -s tests -v
           python3 media_site.py
           echo "SOURCE_SHA=$(git -C source rev-parse HEAD)" >> "$GITHUB_ENV"
 
