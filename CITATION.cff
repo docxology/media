@@ -10,5 +10,5 @@ authors:
 repository-code: "https://github.com/docxology/media"
 url: "https://github.com/docxology/media"
 license: Apache-2.0
-version: "0.1.0"
-date-released: "2026-12-26"
+version: "2026.12.29"
+# Prior record for 0.1.0 dated 2026-12-26. Add date-released when the new version ships.
