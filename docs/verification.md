@@ -1,14 +1,15 @@
 # Verification — media
 
-Run these checks from a clean checkout:
+Use Python 3.11 or newer from a clean checkout. Run `./run.sh` or invoke
+the standard library test runner directly.
 
 ```bash
-python -m pytest -q
+python3 -m unittest discover -s tests -v
 ```
 
 | Surface | Verified by |
 | --- | --- |
-| Tests | `python -m pytest -q` |
+| Tests | `python3 -m unittest discover -s tests -v` |
 | Manuscript sources | files listed in `docs/manuscript/config.yaml` exist, are non-empty, and contain no unresolved placeholders |
 | Documentation | `docs/` pages and local links resolve |
 | Versioning | check that `2026.12.29` is consistent across metadata files |

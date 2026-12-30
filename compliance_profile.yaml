@@ -37,7 +37,7 @@ recommended_files:
 
 tests:
   minimum_test_files: 1
-  command: "pytest"
+  command: "python3 -m unittest discover -s tests -v"
 
 manuscript:
   root: docs/manuscript

@@ -6,6 +6,12 @@ All notable changes to `media` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The local launcher, guides and compliance profile use the same unittest
+  discovery command as CI. Discovery now includes the required documentation
+  and manuscript configuration checks.
+
 ## [2026.12.29] (planned)
 
 ### Changed
