@@ -76,7 +76,7 @@ deployment first.
 
 ## License
 
-Released under the Apache-2.0 License (see [LICENSE](LICENSE)).
+Released under the MIT License (see [LICENSE](LICENSE)).
 
 ## Citation
 
