@@ -11,6 +11,8 @@ All notable changes to `media` are documented here. The format follows
 - The local launcher, guides and compliance profile use the same unittest
   discovery command as CI. Discovery now includes the required documentation
   and manuscript configuration checks.
+- Align `codemeta.json`, `CITATION.cff` and the README license statement with
+  the MIT `LICENSE`.
 
 ## [2026.12.29] (planned)
 
